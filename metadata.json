@@ -1,0 +1,10 @@
+{
+  "name": "Remix BOLO AI — Reliable AI Voice Agent Platform",
+  "description": "General-purpose real-time AI voice agent with Gemini 4 Live audio, deterministic MCP bookings and reminders, PIN security, CPSRC telemetry, 10-scenario verification, and controlled self-improvement.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
