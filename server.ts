@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import dotenv from 'dotenv';
+import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer } from 'ws';
 import {
@@ -22,8 +22,6 @@ import { attachLiveVoiceSession } from './server/liveVoice.ts';
 import { executeMcpTool, handleMcpJsonRpc, type McpSessionContext } from './server/mcp.ts';
 import { runSingleScenario, STANDARD_TEST_SCENARIOS } from './server/testsSuite.ts';
 import type { CallRecord, KnowledgeArticle, TranscriptTurn, UserAccount } from './shared/types.ts';
-
-dotenv.config();
 
 const PORT = Number(process.env.PORT ?? 3000);
 const app = express();

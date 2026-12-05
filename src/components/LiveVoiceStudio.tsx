@@ -436,6 +436,7 @@ export const LiveVoiceStudio: React.FC<LiveVoiceStudioProps> = ({
 
       ws.onopen = () => {
         const inputCtx = new AudioContext({ sampleRate: 16000 });
+        console.log("Actual mic sample rate:", inputCtx.sampleRate);
         inputAudioCtxRef.current = inputCtx;
         const source = inputCtx.createMediaStreamSource(stream);
         const processor = inputCtx.createScriptProcessor(4096, 1, 1);

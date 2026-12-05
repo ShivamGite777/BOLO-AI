@@ -63,6 +63,13 @@
       "dob": "2002-05-16",
       "createdAt": "2026-12-05T10:20:48.719Z",
       "lastLoginAt": "2026-12-05T10:20:48.719Z"
+    },
+    {
+      "id": "usr-f6b31c95",
+      "email": "shivamgite02@gmail.com",
+      "name": "shivam gite",
+      "createdAt": "2026-12-05T12:22:29.293Z",
+      "lastLoginAt": "2026-12-05T12:37:35.219Z"
     }
   ],
   "doctors": [
@@ -100,7 +107,7 @@
       "doctorName": "Ananya Deshmukh",
       "date": "2026-12-05",
       "time": "11:30 AM",
-      "status": "available"
+      "status": "booked"
     },
     {
       "id": "slot-dec5-1600",
@@ -248,9 +255,45 @@
       "pin4": "2002",
       "dobLast4": "2002",
       "preferredLanguage": "en"
+    },
+    {
+      "id": "pat-6856e0",
+      "email": "shivamgite02@gmail.com",
+      "name": "shivam gite",
+      "phone": "9913209907",
+      "pin4": "2026",
+      "dobLast4": "2000",
+      "preferredLanguage": "en"
+    },
+    {
+      "id": "pat-396c07",
+      "email": "shivamgite02@gmail.com",
+      "name": "shivam gite",
+      "phone": "7620199097",
+      "pin4": "2000",
+      "dobLast4": "2000",
+      "preferredLanguage": "en"
     }
   ],
   "appointments": [
+    {
+      "id": "apt-87ed02",
+      "ownerEmail": "shivamgite02@gmail.com",
+      "confirmationCode": "VV-2430",
+      "patientId": "pat-396c07",
+      "patientName": "shivam gite",
+      "patientPhone": "7620199097",
+      "doctorId": "doc-ananya",
+      "doctorName": "Ananya Deshmukh",
+      "service": "Advisory Consultation",
+      "date": "2026-12-05",
+      "time": "11:30 AM",
+      "slotId": "slot-dec5-1130",
+      "status": "confirmed",
+      "createdAt": "2026-12-05T12:37:45.788Z",
+      "updatedAt": "2026-12-05T12:37:45.788Z",
+      "verifiedByBackend": true
+    },
     {
       "id": "apt-29e279",
       "ownerEmail": "cancel.verify2@example.com",
@@ -768,6 +811,17 @@
     }
   ],
   "actionReceipts": [
+    {
+      "id": "act-730dab53",
+      "timestamp": "2026-12-05T12:37:45.792Z",
+      "ownerEmail": "shivamgite02@gmail.com",
+      "actionType": "booking_created",
+      "title": "Appointment Booked · VV-2430",
+      "detail": "shivam gite booked with Ananya Deshmukh on 2026-12-05 at 11:30 AM",
+      "confirmationCode": "VV-2430",
+      "appointmentId": "apt-87ed02",
+      "verified": true
+    },
     {
       "id": "act-1043fcdd",
       "timestamp": "2026-12-05T10:20:03.340Z",
