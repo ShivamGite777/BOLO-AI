@@ -422,6 +422,19 @@ export async function runAgentTextTurn(
     finalReply = 'I encountered a brief issue completing that request. Let me connect you with an operations coordinator to assist right away.';
   }
 
+  const latestBookingResult = [...toolTraces]
+    .reverse()
+    .find((trace) =>
+      ['book_appointment', 'book_custom_appointment'].includes(trace.toolName),
+    );
+  if (
+    latestBookingResult?.status === 'conflict' &&
+    latestBookingResult.result.error === 'SLOT_JUST_TAKEN_CONFLICT' &&
+    typeof latestBookingResult.result.message === 'string'
+  ) {
+    finalReply = latestBookingResult.result.message;
+  }
+
   const latencyMs = Date.now() - startedAt;
   const costUsd = estimateTurnCostUsd(modelUsed, totalInput, totalOutput, totalCached, 4);
 
@@ -440,12 +453,12 @@ export async function runAgentTextTurn(
 
   const hadFailedMutation = toolTraces.some(
     (t) =>
-      ['book_appointment', 'reschedule_appointment', 'cancel_appointment'].includes(t.toolName) &&
+      ['book_appointment', 'book_custom_appointment', 'reschedule_appointment', 'cancel_appointment'].includes(t.toolName) &&
       t.status !== 'ok',
   );
   const hadSuccessfulMutation = toolTraces.some(
     (t) =>
-      ['book_appointment', 'reschedule_appointment', 'cancel_appointment'].includes(t.toolName) &&
+      ['book_appointment', 'book_custom_appointment', 'reschedule_appointment', 'cancel_appointment'].includes(t.toolName) &&
       t.status === 'ok',
   );
   const falseBookingDetected = claimedBookingSuccess && hadFailedMutation && !hadSuccessfulMutation;

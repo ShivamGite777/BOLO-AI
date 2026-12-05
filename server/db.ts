@@ -37,8 +37,13 @@ export interface DatabaseState {
   proposals: ImprovementProposal[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_PATH = path.join(DATA_DIR, 'verivoice-db.json');
+const configuredDbPath = process.env.BOLO_DB_PATH?.trim();
+const DB_PATH = path.resolve(
+  configuredDbPath || path.join(process.cwd(), 'data', 'verivoice-db.json'),
+);
+const DATA_DIR = path.dirname(DB_PATH);
+const DB_LOCK_PATH = `${DB_PATH}.lock`;
+const DB_LOCK_STALE_AFTER_MS = 60_000;
 
 function createInitialState(): DatabaseState {
   const doctors: ClinicDoctor[] = [
@@ -535,10 +540,64 @@ function createInitialState(): DatabaseState {
 }
 
 let cachedState: DatabaseState | null = null;
+let databaseWriteQueue: Promise<void> = Promise.resolve();
 
 function ensureDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+    return error.code;
+  }
+  return undefined;
+}
+
+async function acquireDatabaseFileLock(): Promise<number> {
+  ensureDir();
+  while (true) {
+    try {
+      const fd = fs.openSync(DB_LOCK_PATH, 'wx');
+      fs.writeFileSync(fd, String(process.pid), 'utf8');
+      return fd;
+    } catch (error) {
+      if (errorCode(error) !== 'EEXIST') throw error;
+      try {
+        if (Date.now() - fs.statSync(DB_LOCK_PATH).mtimeMs > DB_LOCK_STALE_AFTER_MS) {
+          fs.unlinkSync(DB_LOCK_PATH);
+        }
+      } catch (statError) {
+        if (errorCode(statError) !== 'ENOENT') throw statError;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
+
+export async function withDatabaseWriteLock<T>(operation: () => T | Promise<T>): Promise<T> {
+  const previous = databaseWriteQueue;
+  let releaseLocalLock!: () => void;
+  databaseWriteQueue = new Promise<void>((resolve) => {
+    releaseLocalLock = resolve;
+  });
+  await previous;
+
+  let lockFd: number | undefined;
+  try {
+    lockFd = await acquireDatabaseFileLock();
+    reloadDb();
+    return await operation();
+  } finally {
+    try {
+      if (lockFd !== undefined) {
+        fs.closeSync(lockFd);
+        fs.unlinkSync(DB_LOCK_PATH);
+      }
+    } finally {
+      releaseLocalLock();
+    }
   }
 }
 
@@ -612,6 +671,11 @@ export function getDb(): DatabaseState {
   cachedState = createInitialState();
   saveDb(cachedState);
   return cachedState;
+}
+
+export function reloadDb(): DatabaseState {
+  cachedState = null;
+  return getDb();
 }
 
 export function saveDb(next: DatabaseState): DatabaseState {

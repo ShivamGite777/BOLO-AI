@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { dispatchWebhookEvent, recordActionReceipt } from './actions.ts';
-import { getDb, saveDb } from './db.ts';
+import { getDb, saveDb, withDatabaseWriteLock } from './db.ts';
 import type { Appointment, HandoffTicket, ToolTraceEvent } from '../shared/types.ts';
 
 export interface McpSessionContext {
@@ -179,7 +179,122 @@ function normalizePhone(input: unknown): string {
   return digits.length > 10 ? digits.slice(-10) : digits;
 }
 
+const SLOT_ALREADY_BOOKED_MESSAGE =
+  'Already Booked. This time slot is no longer available. Please select another slot.';
+const DATABASE_LOCKED_TOOLS = new Set([
+  'check_availability',
+  'book_appointment',
+  'book_custom_appointment',
+  'reschedule_appointment',
+  'cancel_appointment',
+]);
+
+function normalizeTime(time: string): string {
+  const match = /^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i.exec(time.trim());
+  if (!match) return time.trim().replace(/\s+/g, ' ').toUpperCase();
+
+  let hour = Number(match[1]);
+  const minute = Number(match[2] ?? '0');
+  const meridiem = match[3]?.toUpperCase();
+  if (minute > 59 || hour > (meridiem ? 12 : 23) || hour < 0 || (meridiem && hour < 1)) {
+    return time.trim().replace(/\s+/g, ' ').toUpperCase();
+  }
+  if (meridiem) {
+    hour = (hour % 12) + (meridiem === 'PM' ? 12 : 0);
+  }
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function normalizeProviderName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\b(mentor|doctor|dr|mr|mrs|ms)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function resolveProviderDoctorId(db: ReturnType<typeof getDb>, doctorId: string, doctorName: string): string | undefined {
+  const knownDoctor = db.doctors.find((doctor) => doctor.id === doctorId);
+  if (knownDoctor) return knownDoctor.id;
+
+  const providerTokens = normalizeProviderName(doctorName).split(' ').filter(Boolean);
+  if (providerTokens.length === 0) return undefined;
+  const matches = db.doctors.filter((doctor) => {
+    const doctorTokens = normalizeProviderName(doctor.name).split(' ');
+    return providerTokens.some((token) => doctorTokens.includes(token));
+  });
+  return matches.length === 1 ? matches[0].id : undefined;
+}
+
+function providersMatch(
+  db: ReturnType<typeof getDb>,
+  left: { doctorId: string; doctorName: string },
+  right: { doctorId: string; doctorName: string },
+): boolean {
+  const leftDoctorId = resolveProviderDoctorId(db, left.doctorId, left.doctorName);
+  const rightDoctorId = resolveProviderDoctorId(db, right.doctorId, right.doctorName);
+  if (leftDoctorId && rightDoctorId) return leftDoctorId === rightDoctorId;
+
+  const leftName = normalizeProviderName(left.doctorName);
+  const rightName = normalizeProviderName(right.doctorName);
+  return Boolean(leftName && rightName && (leftName === rightName || leftName.includes(rightName) || rightName.includes(leftName)));
+}
+
+function hasActiveBooking(
+  db: ReturnType<typeof getDb>,
+  slot: { doctorId: string; doctorName: string; date: string; time: string },
+  options: { excludeSlotId?: string; excludeAppointmentId?: string } = {},
+): boolean {
+  const time = normalizeTime(slot.time);
+  const provider = { doctorId: slot.doctorId, doctorName: slot.doctorName };
+  const sameDateAndTime = (date: string, bookedTime: string) =>
+    date === slot.date && normalizeTime(bookedTime) === time;
+
+  return (
+    db.slots.some(
+      (candidate) =>
+        candidate.status === 'booked' &&
+        candidate.id !== options.excludeSlotId &&
+        sameDateAndTime(candidate.date, candidate.time) &&
+        providersMatch(db, provider, candidate),
+    ) ||
+    db.appointments.some(
+      (appointment) =>
+        appointment.status !== 'cancelled' &&
+        appointment.id !== options.excludeAppointmentId &&
+        sameDateAndTime(appointment.date, appointment.time) &&
+        providersMatch(db, provider, appointment),
+    )
+  );
+}
+
+function availableAlternatives(
+  db: ReturnType<typeof getDb>,
+  excludeSlotId: string,
+): ReturnType<typeof getDb>['slots'] {
+  return db.slots
+    .filter(
+      (slot) =>
+        slot.status === 'available' &&
+        slot.id !== excludeSlotId &&
+        !hasActiveBooking(db, slot, { excludeSlotId: slot.id }),
+    )
+    .slice(0, 3);
+}
+
 export async function executeMcpTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  ctx: McpSessionContext,
+): Promise<{ trace: ToolTraceEvent; response: Record<string, unknown> }> {
+  if (DATABASE_LOCKED_TOOLS.has(toolName)) {
+    return withDatabaseWriteLock(() => executeMcpToolUnlocked(toolName, args, ctx));
+  }
+  return executeMcpToolUnlocked(toolName, args, ctx);
+}
+
+async function executeMcpToolUnlocked(
   toolName: string,
   args: Record<string, unknown>,
   ctx: McpSessionContext,
@@ -401,6 +516,7 @@ export async function executeMcpTool(
       const available = db.slots.filter((s) => {
         if (s.status !== 'available') return false;
         if (dateFilter && s.date !== dateFilter) return false;
+        if (hasActiveBooking(db, s, { excludeSlotId: s.id })) return false;
         if (docQuery && !s.doctorName.toLowerCase().includes(docQuery)) {
           const doc = db.doctors.find((d) => d.id === s.doctorId);
           if (!doc || !doc.specialty.toLowerCase().includes(docQuery)) return false;
@@ -510,20 +626,22 @@ export async function executeMcpTool(
       }
 
       const targetSlot = db.slots[slotIndex];
-      if (chaos.simulateSlotRaceCondition || targetSlot.status !== 'available') {
+      if (
+        chaos.simulateSlotRaceCondition ||
+        targetSlot.status !== 'available' ||
+        hasActiveBooking(db, targetSlot, { excludeSlotId: targetSlot.id })
+      ) {
         status = 'conflict';
         verified = false;
         if (chaos.simulateSlotRaceCondition && targetSlot.status === 'available') {
           db.slots[slotIndex] = { ...targetSlot, status: 'booked' };
           saveDb(db);
         }
-        const alternatives = db.slots
-          .filter((s) => s.status === 'available' && s.id !== slotId)
-          .slice(0, 3);
+        const alternatives = availableAlternatives(db, slotId);
         response = {
           ok: false,
           error: 'SLOT_JUST_TAKEN_CONFLICT',
-          message: `Slot ${targetSlot.date} at ${targetSlot.time} with ${targetSlot.doctorName} was just reserved by another caller before commit. Do NOT confirm booking. Offer one of the verified alternative slots.`,
+          message: SLOT_ALREADY_BOOKED_MESSAGE,
           alternatives,
         };
         break;
@@ -664,14 +782,22 @@ export async function executeMcpTool(
       }
 
       const newSlotIdx = db.slots.findIndex((s) => s.id === newSlotId && s.status === 'available');
-      if (newSlotIdx === -1 || chaos.simulateSlotRaceCondition) {
+      const newSlot = newSlotIdx === -1 ? undefined : db.slots[newSlotIdx];
+      if (
+        !newSlot ||
+        chaos.simulateSlotRaceCondition ||
+        hasActiveBooking(db, newSlot, {
+          excludeSlotId: newSlot.id,
+          excludeAppointmentId: db.appointments[aptIdx].id,
+        })
+      ) {
         status = 'conflict';
         verified = false;
-        const alternatives = db.slots.filter((s) => s.status === 'available').slice(0, 3);
+        const alternatives = availableAlternatives(db, newSlotId);
         response = {
           ok: false,
           error: 'NEW_SLOT_UNAVAILABLE',
-          message: 'Target slot is not available. Offer an alternative slot from check_availability.',
+          message: SLOT_ALREADY_BOOKED_MESSAGE,
           alternatives,
         };
         break;
@@ -683,7 +809,6 @@ export async function executeMcpTool(
         db.slots[oldSlotIdx] = { ...db.slots[oldSlotIdx], status: 'available' };
       }
 
-      const newSlot = db.slots[newSlotIdx];
       db.slots[newSlotIdx] = { ...newSlot, status: 'booked' };
 
       const updated: Appointment = {
@@ -900,9 +1025,38 @@ export async function executeMcpTool(
         break;
       }
 
+      const providerDoctorId = resolveProviderDoctorId(db, 'custom-provider', provider);
+      if (
+        hasActiveBooking(
+          db,
+          { doctorId: providerDoctorId ?? 'custom-provider', doctorName: provider, date, time },
+        )
+      ) {
+        status = 'conflict';
+        verified = false;
+        response = {
+          ok: false,
+          error: 'SLOT_JUST_TAKEN_CONFLICT',
+          message: SLOT_ALREADY_BOOKED_MESSAGE,
+          alternatives: availableAlternatives(db, ''),
+        };
+        break;
+      }
+
+      const reservedSlot = db.slots.find(
+        (slot) =>
+          slot.status === 'available' &&
+          slot.date === date &&
+          normalizeTime(slot.time) === normalizeTime(time) &&
+          providersMatch(
+            db,
+            { doctorId: providerDoctorId ?? 'custom-provider', doctorName: provider },
+            slot,
+          ),
+      );
       const confirmationCode = `VV-${Math.floor(1000 + Math.random() * 9000)}`;
       const now = new Date().toISOString();
-      const slotId = `custom-${crypto.randomUUID().slice(0, 6)}`;
+      const slotId = reservedSlot?.id ?? `custom-${crypto.randomUUID().slice(0, 6)}`;
       const appointment: Appointment = {
         id: `apt-${crypto.randomUUID().slice(0, 6)}`,
         ownerEmail: ctx.ownerEmail,
@@ -910,7 +1064,7 @@ export async function executeMcpTool(
         patientId: ctx.verifiedPatientId ?? `pat-${crypto.randomUUID().slice(0, 6)}`,
         patientName,
         patientPhone,
-        doctorId: 'custom-provider',
+        doctorId: providerDoctorId ?? 'custom-provider',
         doctorName: provider,
         service,
         date,
@@ -921,6 +1075,10 @@ export async function executeMcpTool(
         updatedAt: now,
         verifiedByBackend: true,
       };
+      if (reservedSlot) {
+        const reservedSlotIndex = db.slots.findIndex((slot) => slot.id === reservedSlot.id);
+        db.slots[reservedSlotIndex] = { ...reservedSlot, status: 'booked' };
+      }
       db.appointments.unshift(appointment);
       saveDb(db);
 

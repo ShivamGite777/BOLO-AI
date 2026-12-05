@@ -16,6 +16,7 @@ import {
   getDb,
   resetUserWorkspace,
   saveDb,
+  withDatabaseWriteLock,
 } from './server/db.ts';
 import { generateImprovementProposal, runAgentTextTurn, synthesizeVoiceWav, synthesizeVoiceWavDetailed } from './server/gemini.ts';
 import { attachLiveVoiceSession } from './server/liveVoice.ts';
@@ -318,36 +319,41 @@ app.post('/api/appointments/manual', requireAuth, async (req: AuthRequest, res) 
   res.json(response);
 });
 
-app.post('/api/appointments/:id/cancel', requireAuth, (req: AuthRequest, res) => {
+app.post('/api/appointments/:id/cancel', requireAuth, async (req: AuthRequest, res) => {
   const user = req.authUser!;
-  const db = getDb();
-  const apt = db.appointments.find((a) => a.id === req.params.id);
-  if (!apt || apt.status === 'cancelled') {
-    res.status(404).json({ error: 'Active appointment not found.' });
-    return;
-  }
-  if (apt.ownerEmail !== user.email) {
-    res.status(403).json({ error: 'Access denied: cannot cancel another user’s appointment.' });
-    return;
-  }
-  apt.status = 'cancelled';
-  apt.updatedAt = new Date().toISOString();
-  const slot = db.slots.find((s) => s.id === apt.slotId);
-  if (slot) slot.status = 'available';
-  saveDb(db);
+  const result = await withDatabaseWriteLock(() => {
+    const db = getDb();
+    const apt = db.appointments.find((a) => a.id === req.params.id);
+    if (!apt || apt.status === 'cancelled') {
+      return { status: 404 as const, error: 'Active appointment not found.' };
+    }
+    if (apt.ownerEmail !== user.email) {
+      return { status: 403 as const, error: 'Access denied: cannot cancel another user’s appointment.' };
+    }
+    apt.status = 'cancelled';
+    apt.updatedAt = new Date().toISOString();
+    const slot = db.slots.find((s) => s.id === apt.slotId);
+    if (slot) slot.status = 'available';
+    saveDb(db);
 
-  recordActionReceipt({
-    ownerEmail: user.email,
-    actionType: 'booking_cancelled',
-    title: `Appointment Cancelled · ${apt.confirmationCode}`,
-    detail: `Cancelled by ${user.name} (${apt.patientName}, ${apt.date} ${apt.time}) and slot released`,
-    confirmationCode: apt.confirmationCode,
-    appointmentId: apt.id,
-    verified: true,
+    recordActionReceipt({
+      ownerEmail: user.email,
+      actionType: 'booking_cancelled',
+      title: `Appointment Cancelled · ${apt.confirmationCode}`,
+      detail: `Cancelled by ${user.name} (${apt.patientName}, ${apt.date} ${apt.time}) and slot released`,
+      confirmationCode: apt.confirmationCode,
+      appointmentId: apt.id,
+      verified: true,
+    });
+    return { status: 200 as const, appointment: apt };
   });
-  void dispatchWebhookEvent('appointment.cancelled', { appointment: apt }, user.email);
 
-  res.json({ ok: true, appointment: apt });
+  if (result.status !== 200) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  void dispatchWebhookEvent('appointment.cancelled', { appointment: result.appointment }, user.email);
+  res.json({ ok: true, appointment: result.appointment });
 });
 
 app.post('/api/webhook', requireAuth, (req, res) => {
